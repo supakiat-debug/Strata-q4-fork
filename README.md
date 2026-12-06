@@ -23,6 +23,14 @@
 
 <p align="center"><sub><b>English</b> · <a href="docs/lang/README.zh-CN.md">简体中文</a> · <a href="docs/lang/README.ja.md">日本語</a> · <a href="docs/lang/README.de.md">Deutsch</a> · <a href="docs/lang/README.fr.md">Français</a> · <a href="docs/lang/README.es.md">Español</a> · <a href="docs/lang/README.pt-BR.md">Português</a> · <a href="docs/lang/README.pl.md">Polski</a></sub></p>
 
+> **Fork notice — built for AVX1-only (old) CPUs and Qwen4.**
+>
+> This is a fork of [Niko1221/Strata](https://github.com/Niko1221/Strata) (engine 0.1.73) with one narrow purpose: to run **Qwen4-35B-A3B** on hardware the official builds refuse to run on.
+>
+> - **Why a fork exists:** newer Strata releases are built with an **AVX2 floor** and will not start on AVX1-only CPUs — e.g. Intel Xeon E5 v2 (Ivy Bridge), which lack AVX2/FMA/F16C. This fork restores an AVX1 build path so those older machines can still run local inference.
+> - **What the fork adds:** Qwen4-35B-A3B (Unsloth UD-Q4_K_M) support — nextn trunk drop, fused GDN/HC split views, qwen4 pre-tokenizer — plus build tooling and configs.
+> - **Status — not optimized yet:** the fork exists **only** to run Qwen4 on that hardware. It is functional and correct, but **not optimized**: AVX1 performance work (kernel tuning, prefill, expert cache) is the **next step**, not a delivered feature.
+
 **Free, open source, and yours to run.** Use Strata on your desktop or with your favorite coding tools. No account needed.
 
 ## Models
