@@ -8,6 +8,6 @@ Measured on the ASUS ROG RTX 3060 12 GB (2026-12-06, 128k context, shared load):
 
 - Manual (English + สรุปภาษาไทย): [docs/QWEN4-FORK.md](docs/QWEN4-FORK.md)
 - Tooling, patch, configs, examples: [tools/qwen4/](tools/qwen4/README.md)
-- Apply to a stock 0.1.73 tree: `git am tools/qwen4/qwen4-support.patch`
+- Apply to a stock 0.1.73 tree: `git am tools/qwen4/qwen4-support.patch` (two patches: the Q4 support, then the UD-Q8_K_XL BF16 name carry)
 
-Story in three commits: upstream base → `Qwen4-35B-A3B UD-Q4_K_M: nextn trunk drop, fused GDN/HC split views, qwen4 pre-tokenizer` → fork tooling & docs. The history is shallow; `git fetch --unshallow origin` before pushing it to your own GitHub.
+Story: upstream base → engine patches (Q4 support, then the Q8 BF16 name carry) → tooling, configs, examples, docs and benchmarks. One engine build serves both quantizations — q4_lite is the model shape, not a quant name. The history is shallow; `git fetch --unshallow origin` before pushing it to your own GitHub.

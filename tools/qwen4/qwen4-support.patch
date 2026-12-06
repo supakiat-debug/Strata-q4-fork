@@ -1,8 +1,8 @@
 From 7d7d0a98330cec90268302146bce2a74ac629e24 Mon Sep 17 00:00:00 2001
 From: Supakiat <supakiat-debug@users.noreply.github.com>
 Date: Sun, 6 Dec 2026 12:03:16 +0700
-Subject: [PATCH] Qwen4-35B-A3B UD-Q4_K_M: nextn trunk drop, fused GDN/HC split
- views, qwen4 pre-tokenizer
+Subject: [PATCH 1/2] Qwen4-35B-A3B UD-Q4_K_M: nextn trunk drop, fused GDN/HC
+ split views, qwen4 pre-tokenizer
 
 - gguf_reader.hpp / family_layout.hpp: read nextn_predict_layers and drop the draft block from the trunk (the UD GGUF counts it in block_count; this engine has no qwen4exp MTP path, mirroring the hy_v4_flash guard)
 
@@ -246,6 +246,39 @@ index 2feb7e5..7b226d7 100644
      if p == "qwen2":
          return "qwen2"
      if p == "ling32":
+-- 
+2.55.0.windows.3
+
+
+From 3f2ae63a51a9d2da6da5d0ba10fea1045a087291 Mon Sep 17 00:00:00 2001
+From: Supakiat <supakiat-debug@users.noreply.github.com>
+Date: Sun, 6 Dec 2026 17:13:52 +0700
+Subject: [PATCH 2/2] native_dense: carry the tensor name through the #4741
+ BF16->Q8_0 path so the fused attn_qkv_gate views register - UD-Q8_K_XL keeps
+ the GDN dense in BF16, and an unnamed pending item never matched the split
+ pattern, failing every GDN layer at init ('blk.0.attn_qkv.weight is missing')
+
+---
+ engine/src/core/native_dense.cpp | 6 +++++-
+ 1 file changed, 5 insertions(+), 1 deletion(-)
+
+diff --git a/engine/src/core/native_dense.cpp b/engine/src/core/native_dense.cpp
+index b6a6ceb..1f6dd1f 100644
+--- a/engine/src/core/native_dense.cpp
++++ b/engine/src/core/native_dense.cpp
+@@ -474,7 +474,11 @@ bool NativeDense::load(const std::vector<std::string>& shards, WeightTable& tabl
+                     allocated += alloc_bytes(q8.size());
+                     std::fprintf(stderr, "native dense: %s is BF16 in the file: served as Q8_0 like its siblings (#4741)\n",
+                                  tensor.name.c_str());
+-                    pending.push_back(Pending{&ref, 8, (uint64_t) q8.size(), std::move(data), DevicePtr()});
++                    // the GGUF name rides along: a BF16 fused attn_qkv_gate must still reach the
++                    // split below - an unnamed pending item never matches ".attn_qkv_gate.weight",
++                    // so the attn_qkv/attn_gate views would never register (UD-Q8_K_XL keeps the
++                    // GDN dense in BF16; every GDN layer would die at init without this).
++                    pending.push_back(Pending{&ref, 8, (uint64_t) q8.size(), std::move(data), DevicePtr(), false, tensor.name});
+                     continue;
+                 }
+                 if (!strata::kernels::native_mmvq_supported(tensor.type)) continue;
 -- 
 2.55.0.windows.3
 
