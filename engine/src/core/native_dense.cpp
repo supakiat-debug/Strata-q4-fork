@@ -474,7 +474,11 @@ bool NativeDense::load(const std::vector<std::string>& shards, WeightTable& tabl
                     allocated += alloc_bytes(q8.size());
                     std::fprintf(stderr, "native dense: %s is BF16 in the file: served as Q8_0 like its siblings (#4741)\n",
                                  tensor.name.c_str());
-                    pending.push_back(Pending{&ref, 8, (uint64_t) q8.size(), std::move(data), DevicePtr()});
+                    // the GGUF name rides along: a BF16 fused attn_qkv_gate must still reach the
+                    // split below - an unnamed pending item never matches ".attn_qkv_gate.weight",
+                    // so the attn_qkv/attn_gate views would never register (UD-Q8_K_XL keeps the
+                    // GDN dense in BF16; every GDN layer would die at init without this).
+                    pending.push_back(Pending{&ref, 8, (uint64_t) q8.size(), std::move(data), DevicePtr(), false, tensor.name});
                     continue;
                 }
                 if (!strata::kernels::native_mmvq_supported(tensor.type)) continue;
