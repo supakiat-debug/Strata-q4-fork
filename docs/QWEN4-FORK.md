@@ -1,4 +1,4 @@
-﻿# Qwen4-35B-A3B (Unsloth UD-Q4_K_M) on Strata 0.1.73 — fork manual
+# Qwen4-35B-A3B (Unsloth UD-Q4_K_M) on Strata 0.1.73 — fork manual
 
 ## Why this fork exists
 Official Strata builds of the 0.1.73 era ship with an **AVX2 CPU floor**: they refuse to start on older server CPUs. This fork's origin machine is a dual Xeon E5-2697 v2 (Ivy Bridge-EP — AVX1 only, no AVX2/FMA/F16C), so the engine is built from source with `-DSTRATA_ISA_FLOOR=avx`, plus three small engine fixes the Qwen4-Exp GGUF needs. Upstream merged its own Qwen4/q4_lite support one day after our base commit (see Upstream below) — this fork deliberately **stays on the proven 0.1.73 line**: the point is a tree that is known to chat on old hardware, not tracking upstream.
@@ -29,7 +29,7 @@ Prerequisites: Visual Studio Build Tools (vcvars64), CUDA Toolkit with nvcc, and
 2. `python terminal\tools\iq_pack.py --gguf <shard1.gguf> --out <pack-dir> --compat-bf16` — sibling shard auto-detected; expect `788 tensors, 344 served natively` and 84 compat-bf16 tensors.
 3. `python tools\qwen4\add_split_rows.py` (edit `PACK`/`SHARDS` at the top first): appends 220 split BF16 kind-4 rows — hc_mlp_down/inject + hc_attn_down/inject x40x2 and ssm_beta/ssm_alpha x30 — to `dense.bin` and extends `index.txt`. Why: the GGUF stores these pairs **fused** (hc_*_down_inject, attn_qkv_gate, ssm_beta_alpha) while the engine asks for the canonical split names — the failure without this is `blk.0.hc_attn_inject.weight is missing`.
 4. Trim the draft layer from `native_experts.txt`: delete the line for the nextn/draft block (line 40 in this pack). The engine drops the draft block from the trunk (patches 1-2), so a listed draft layer makes the loader demand tensors that are never registered.
-5. First run writes `expert-profile.bin` (`--expert-profile-save`). **Never delete it** — the expert verifier bootstraps from it.
+5. Put the expert profile in place: copy the repo's ready-made `tools\qwen4\expert-profile-qwen4-35b-a3b.bin` to `<pack-dir>\expert-profile.bin`. The engine does **not** create it on a first run — with `--expert-profile` pointing at a missing file it exits 1 at startup (verified on the Q8 pack, 2026-12-06). To start cold instead, drop the `--expert-profile` flag; `--expert-profile-save` then writes the learned ranking at QUIT. **Never delete the profile once it exists.**
 
 Re-pack recipe (new GGUF): truncate `dense.bin` to 473,206,272 bytes, restore `index.txt` from `index.txt.pre-split.bak`, re-run step 3, redo step 4.
 
@@ -41,7 +41,7 @@ Config notes (templates in `tools/qwen4/config/`, paths must be edited to your m
 - `gpu` = the nvidia-smi index (server.py forces `CUDA_DEVICE_ORDER=PCI_BUS_ID`). Single-GPU machine: 0.
 - `--max-context 131072` + `--kv int8` = 128k profile on a 12 GB card. Halve to 65536 if another engine shares the card.
 - `--spec 4 --spec-min-p 0.5` = the MTP/spec decode — a big decode win; never trade it away for VRAM (measured: removing it cost 36% decode).
-- `--expert-profile` and `--expert-profile-save` both point at the pack's `expert-profile.bin`.
+- `--expert-profile` and `--expert-profile-save` both point at the pack's `expert-profile.bin` — the repo ships a ready-made one for this model (`tools\qwen4\expert-profile-qwen4-35b-a3b.bin`: STRP v1, 40 layers x 256 experts, all 10,240 pairs ranked; learned from the Q4_K_M routing and valid for the Q8_K_XL quant of the same model).
 - `--conversation-cache-mib 1024 --conversation-cache-slots 2` keeps two warm chats resident.
 - Log warning `... lendable slots (100%) will read their experts from the pack ... prompts can read ~3x slower` = RAM too tight for the expert lend region (seen when a second 30 GB engine was resident). Run Qwen4 alone or free RAM.
 
@@ -63,6 +63,6 @@ server.py answers **any** `model` name in chat requests — point OpenAI-compati
 - **fork นี้คืออะไร**: Strata 0.1.73 (MIT, ฐาน 781d7d55) + แพตช์ 5 ไฟล์ ให้ Qwen4-35B-A3B (UD-Q4_K_M) คุยได้จริงบน CPU **AVX1 เท่านั้น** (Xeon E5 v1/v2) ที่บิลต์ทางการไม่รองรับ (AVX2 gate) — build ด้วย `-DSTRATA_ISA_FLOOR=avx` และ geometry `q4_lite`
 - **แพตช์**: ตัด draft block (nextn 41→40) ออกจาก trunk / ลงทะเบียน attn_qkv+attn_gate เป็น view บน buffer ฟิวส์ attn_qkv_gate (ไม่เปลือง VRAM) + สคริปต์ add_split_rows.py เติมแถว BF16 แยก 220 แถวลง pack / pre-tokenizer `qwen4` = กฎ `qwen35` (BPE เหมือนกันเป๊ะ)
 - **128k = ค่า runtime** `--max-context 131072` ไม่ต้อง recompile (GGUF ฝึกมา 1,048,576) — ทดสอบบน 2060 พร้อมใน 36 วิ VRAM เหลือ 1,057 MiB เกลี่ย expert cache เองเหลือ 2,641 slots คุยได้ ~3-4 tok/s
-- **pack**: `iq_pack.py --gguf <shard1> --out <dir> --compat-bf16` → `add_split_rows.py` → ตัดบรรทัด draft layer ออกจาก `native_experts.txt` → ห้ามลบ `expert-profile.bin` / ห้ามถอด `--spec`
+- **pack**: `iq_pack.py --gguf <shard1> --out <dir> --compat-bf16` → `add_split_rows.py` → ตัดบรรทัด draft layer ออกจาก `native_experts.txt` → copy `tools\qwen4\expert-profile-qwen4-35b-a3b.bin` ไปวางเป็น `<pack>\expert-profile.bin` (engine ไม่ได้สร้างให้รันครั้งแรก — ไฟล์ขาด = exit 1 ทันที) / ห้ามลบ profile / ห้ามถอด `--spec`
 - เครื่องอื่น: แก้ path ใน config + build-q4lite.bat ตั้ง gpu ตาม nvidia-smi (เครื่องการ์ดเดียว = 0) แล้ว `server.py --engine strata --config ... --port 8080` — client ทุกตัวชี้แบบ OpenAI-compatible ได้เลย (server ไม่สนชื่อโมเดล)
 - ฝั่ง upstream รวม q4lite/qwen4 ทางการเช้าวันที่ 12-04 (สาย 0.2.26 ซึ่งยัง gate AVX2) — fork นี้จึงยึด 0.1.73 ที่พิสูจน์แล้วบน AVX1 ไว้ตามเดิม
