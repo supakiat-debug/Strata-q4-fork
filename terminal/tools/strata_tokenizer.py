@@ -156,6 +156,10 @@ def pre_tokenizer_kind(pre) -> str | None:
     p = "qwen35" if pre is None or pre == "" else str(pre)
     if p == "qwen35":
         return "qwen35"
+    if p == "qwen4":
+        # Qwen4-35B-A3B (Dec 2026): byte-identical BPE to Flash-Next (248,320 tokens, 247,587 merges,
+        # sha256-verified against the qwen35 pack); "qwen4" is a new label for the same splitting rule.
+        return "qwen35"
     if p == "qwen2":
         return "qwen2"
     if p == "ling32":

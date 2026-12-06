@@ -928,6 +928,19 @@ inline std::string read_geometry(const GgufFile& f, core::ModelGeometry& g) {
         g.n_vocab = (int64_t) v->count;
     }
 
+    // Unsloth's UD GGUFs carry the nextn block inside the model: block_count counts it, and the per-layer
+    // arrays cover it too.  The engine has no qwen4exp MTP path yet, so the trunk is block_count minus
+    // nextn_predict_layers and the draft block's entries stay unread (mirrors the hy_v4_flash guard).
+    int64_t nextn = 0;
+    if (const MetaValue* v = f.get(p + "nextn_predict_layers"))
+    {
+        if (!v->is_num()) return p + "nextn_predict_layers is not a number";
+        nextn = (int64_t) v->u;
+        if (nextn < 0 || nextn >= g.n_layers) return p + "nextn_predict_layers is not smaller than block_count";
+    }
+    const int64_t blocks = g.n_layers;   // every block, the draft one included
+    g.n_layers = blocks - nextn;         // the trunk the kernels run
+
     if (g.n_head % g.n_head_kv != 0)
         return p + "attention.head_count = " + std::to_string(g.n_head) + " is not a multiple of head_count_kv = " +
                std::to_string(g.n_head_kv);
@@ -945,9 +958,9 @@ inline std::string read_geometry(const GgufFile& f, core::ModelGeometry& g) {
     // The layer split, twice over: the interval, and a ratio per layer that is non-zero (the indexer's pooling
     // block) exactly on the full-attention layers.
     if (const MetaValue* v = f.get(p + "attention.compress_ratios")) {
-        if (v->type != MetaType::ARRAY || v->count != (uint64_t) g.n_layers || v->items.size() != v->count)
-            return p + "attention.compress_ratios must list one entry for each of the " + std::to_string(g.n_layers) +
-                   " layers";
+        if (v->type != MetaType::ARRAY || v->count != (uint64_t) blocks || v->items.size() != v->count)
+            return p + "attention.compress_ratios must list one entry for each of the " + std::to_string(blocks) +
+                   " blocks (the draft block included)";
         // A list of zeros only is a converter's placeholder, not a layer split (#2396: orcarouter's
         // Qwen3.8-Flash-Next-Uncensored GGUFs carry 48 zeros; 0.1.43 never read the key): it is treated as absent
         // and the compiled pooling block is used.  A list with any non-zero entry is checked in full below.

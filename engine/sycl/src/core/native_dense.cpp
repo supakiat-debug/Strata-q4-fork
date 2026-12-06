@@ -5,6 +5,7 @@
 #include "strata/core/native_dense.hpp"
 #include <cstdlib>
 #include "strata/core/weights.hpp"
+#include "strata/core/geometry.hpp"
 #include "strata/artifact/gguf_reader.hpp"
 #include "strata/kernels/native_mmvq.hpp"
 #include "strata/platform/memory.hpp"
@@ -150,6 +151,7 @@ struct Pending {
     uint64_t bytes;
     DevicePtr data;
     DevicePtr packed;   // STRATA_Q8_PACKED=1 copy, or null
+    std::string name;   // the GGUF tensor's name (the fused GDN split registers views of it)
 };
 // The block with the most unused room is copied into an allocation of exactly its used size (and freed): the VRAM the
 // last, part-filled block would waste is the expert cache's (192 slots became 53 on an 8 GB card without this).
@@ -388,7 +390,8 @@ bool NativeDense::load(const std::vector<std::string> &shards,
                         return false;
                     }
                 }
-                pending.push_back(Pending{&ref, (int) tensor.type, bytes, std::move(data), std::move(packed)});
+                pending.push_back(Pending{&ref, (int) tensor.type, bytes, std::move(data), std::move(packed),
+                                     tensor.name});
             }
             if (hc_q8_requested())
                 for (const auto& tensor : gguf.tensors()) {
@@ -462,6 +465,35 @@ bool NativeDense::load(const std::vector<std::string> &shards,
             item.ref->native_data = item.data.get();
             item.ref->native_type = item.type;
             item.ref->native_q8_1 = scratch.get();
+            // The Qwen4-Exp GGUF carries the GDN projections fused: attn_qkv_gate holds attn_qkv's rows
+            // followed by attn_gate's. Register the canonical names as Q8_0 views of this same device
+            // copy - no extra VRAM, and the split sizes come from the compiled geometry. A view that
+            // starts at offset zero shares the fused pointer and keeps the packed fast path (whose
+            // row-count check sees fewer rows than the fused matrix registered); a view at a non-zero
+            // offset misses the packed registry by design and reads through the plain GGUF-block path.
+            if (item.name.ends_with(".attn_qkv_gate.weight") && item.type == 8 && item.ref->ne0 % 32 == 0) {
+                const int64_t qn = strata::core::kCompiledGeometry.ssm_conv_channels;
+                const int64_t gn = strata::core::kCompiledGeometry.ssm_value_dim;
+                if (item.ref->ne1 != qn + gn) {
+                    err = "native dense: fused " + item.name + " is not attn_qkv|attn_gate";
+                    return false;
+                }
+                const uint64_t row_bytes = (uint64_t) item.ref->ne0 / 32 * 34;   // Q8_0 blocks in one row
+                const std::string stem =
+                    item.name.substr(0, item.name.size() - std::strlen(".attn_qkv_gate.weight"));
+                const std::pair<const char*, std::pair<int64_t, uint64_t>> parts[] = {
+                    {".attn_qkv.weight", {qn, 0}},
+                    {".attn_gate.weight", {gn, row_bytes * (uint64_t) qn}}};
+                for (const auto& part : parts) {
+                    if (table.table_.count(stem + part.first)) continue;
+                    WeightRef r = *item.ref;
+                    r.ne1 = part.second.first;
+                    r.elements = item.ref->ne0 * part.second.first;
+                    r.native_bytes = row_bytes * (uint64_t) part.second.first;
+                    r.native_data = (const uint8_t*) item.data.get() + part.second.second;
+                    table.table_.insert({stem + part.first, r});
+                }
+            }
             if (item.packed) {
                 strata::kernels::native_q8_0_packed_register(item.data.get(), item.packed.get(), (int) item.ref->ne0,
                                                              (int) item.ref->ne1);

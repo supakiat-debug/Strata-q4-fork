@@ -77,6 +77,12 @@ inline bool geometry_from_gguf(const strata::GgufFile& meta, ModelGeometry& g, i
         num("hyper_connection.low_rank", g.hc_lr);
         num("attention.indexer.head_count", g.idx_q_heads);
         num("attention.indexer.key_length", g.idx_key_dim);
+        // Unsloth's UD GGUFs ship the nextn draft block inside the file (block_count counts it).  This engine
+        // has no qwen4exp MTP path, so the draft block drops out of the layer count without being recorded in
+        // n_mtp_layers: its tensors are then never requested and the trunk check below sees the real layers.
+        int64_t q4_nextn = 0;
+        num("nextn_predict_layers", q4_nextn);
+        if (q4_nextn > 0 && q4_nextn < block_count) block_count -= q4_nextn;
     }
     g.n_layers = block_count - g.n_mtp_layers;
     g.ssm_conv_channels = 2 * g.ssm_state_size * g.ssm_k_heads + g.ssm_value_dim;
