@@ -13,10 +13,35 @@ Official Strata builds of the 0.1.73 era ship with an **AVX2 CPU floor**: they r
 Ready-made: `tools/qwen4/qwen4-support.patch` — apply to a clean 0.1.73 tree with `git am tools/qwen4/qwen4-support.patch`.
 
 ## Proven on (origin host, 2026-12-05/06)
-- dual Xeon E5-2697 v2 (24C/48T, AVX1), 96 GB, 2 NUMA; RTX 2060 12 GB + RTX 3060 12 GB; Windows 11; CUDA 13.0
+- dual Xeon E5-2697 v2 (24C/48T, AVX1), 96 GB, 2 NUMA; ASUS ROG RTX 3060 12 GB + RTX 2060 12 GB; Windows 11; CUDA 13.0
 - chatted at ~3-4 tok/s on the 2060 with `--spec 4` (MTP drafter on)
 - 131,072-token context: ready in 36 s, 1,057 MiB VRAM free with everything loaded, expert cache auto-shrank 3,236 → 2,641 slots to fit the KV
 - no rope/YaRN work needed for 128k: GGUF metadata `qwen4exp.context_length` = 1,048,576 (trained); `--max-context` is runtime-only
+
+## Measured performance (2026-12-06)
+
+Origin host: dual Xeon E5-2697 v2 (AVX1), 96 GB, **ASUS ROG RTX 3060 12 GB** (device 0), Windows 11, CUDA 13.0. Fork build8 (`-DSTRATA_GEOMETRY=q4_lite -DSTRATA_ISA_FLOOR=avx`), context 131,072, KV int8, `--spec 4 --spec-min-p 0.5`. Conditions: shared load (the DSH chat ran on the same single slot), one bench pass per quant — trend numbers, not idle-machine peaks. Both quants packed with the same pipeline (iq_pack `--compat-bf16` → add_split_rows 220 rows → cut the layer-40 line of `native_experts.txt`); the bundled `expert-profile-qwen4-35b-a3b.bin` is valid for both.
+
+| metric | UD-Q4_K_M | UD-Q8_K_XL |
+|---|---|---|
+| prefill @ ~810 tok | 454–721 t/s | 418–438 t/s |
+| prefill @ ~2.8K tok | 774–851 t/s | 621–625 t/s |
+| prefill @ ~10.9K tok | 924 t/s | 669–762 t/s |
+| prefill @ ~43.3K tok | 948 t/s | 702–723 t/s |
+| TTFT @ ~43.3K tok | ~46 s | ~60–62 s |
+| decode @ 2.8K ctx | 54.4 t/s | 28.0 t/s |
+| decode @ 10.9K ctx | 58.1 t/s | 29.4 t/s |
+| decode @ 43.3K ctx | 56.5 t/s | 30.5 t/s |
+| expert cache (auto) | 2,633 slots / 4.81 GiB | 665 slots / 2.07 GiB |
+| decode cache hit rate | 79–87% | 54–60% |
+| VRAM free after load | 1,055 MiB | 1,039 MiB |
+| max temp / power | 82°C / 144 W | 77°C / 122 W |
+
+Reading:
+- **Q8 needs no engine rebuild**: `q4_lite` is the model-shape family, not a quant name, and the engine already carries Q8_0 expert kernels. Its dense.bin is larger (3.47 vs 0.78 GiB) because attn/hc stay BF16 in the UD-Q8_K_XL GGUF.
+- **Decode is ~1.9x slower than Q4**, more than the ~1.73x expert-byte ratio: the BF16 dense block eats the VRAM the expert cache would use (665 vs 2,633 slots), dropping hit rate to 54–60% and pushing ~6–9% of expert reads over PCIe (Q4: 3–5.7%).
+- **Quality is a wash** on the four bench samples (math riddle, merge_intervals, Thai liquid-cooling summary, 27-ball divisibility): both correct. A rare Chinese-character artifact in Thai text (数据中心 / 热点 / 移 / 来的) appears in **both** quants — suspected qwen4→q35 pre-tokenizer patch or the model itself, not the quant.
+- Rule of thumb on this host: **Q4_K_M = speed mode (54–58 t/s), Q8_K_XL = quality mode (28–30 t/s)**.
 
 ## Build (tools/qwen4/build-q4lite.bat)
 Prerequisites: Visual Studio Build Tools (vcvars64), CUDA Toolkit with nvcc, and a venv with `cmake` + `ninja` (`pip install cmake ninja`). Edit the five set-lines at the top (vcvars path, VENV, SRC = `<tree>\engine`, BLD, CUDA paths), then run it. Flags that matter:
@@ -63,6 +88,7 @@ server.py answers **any** `model` name in chat requests — point OpenAI-compati
 - **fork นี้คืออะไร**: Strata 0.1.73 (MIT, ฐาน 781d7d55) + แพตช์ 5 ไฟล์ ให้ Qwen4-35B-A3B (UD-Q4_K_M) คุยได้จริงบน CPU **AVX1 เท่านั้น** (Xeon E5 v1/v2) ที่บิลต์ทางการไม่รองรับ (AVX2 gate) — build ด้วย `-DSTRATA_ISA_FLOOR=avx` และ geometry `q4_lite`
 - **แพตช์**: ตัด draft block (nextn 41→40) ออกจาก trunk / ลงทะเบียน attn_qkv+attn_gate เป็น view บน buffer ฟิวส์ attn_qkv_gate (ไม่เปลือง VRAM) + สคริปต์ add_split_rows.py เติมแถว BF16 แยก 220 แถวลง pack / pre-tokenizer `qwen4` = กฎ `qwen35` (BPE เหมือนกันเป๊ะ)
 - **128k = ค่า runtime** `--max-context 131072` ไม่ต้อง recompile (GGUF ฝึกมา 1,048,576) — ทดสอบบน 2060 พร้อมใน 36 วิ VRAM เหลือ 1,057 MiB เกลี่ย expert cache เองเหลือ 2,641 slots คุยได้ ~3-4 tok/s
+- **benchmark (2026-12-06, ASUS ROG RTX 3060 12 GB + Xeon E5-2697 v2, 128k, shared load)**: Q4_K_M decode 54–58 t/s / prefill ~950 t/s; Q8_K_XL decode 28–30 t/s / prefill ~700–760 t/s — คุณภาพเท่ากัน (artifact จีนปนไทยพบทั้งสอง quant ไม่ใช่เรื่อง quant) Q8 ช้ากว่าที่คาดจาก bytes เพราะ dense BF16 กิน VRAM → expert cache เหลือ 665 slots (hit 54–60% vs 79–87%) — สรุป: Q4 = โหมดเร็ว, Q8 = โหมดคุณภาพ — ตารางเต็ม: ส่วน Measured performance ด้านบน
 - **pack**: `iq_pack.py --gguf <shard1> --out <dir> --compat-bf16` → `add_split_rows.py` → ตัดบรรทัด draft layer ออกจาก `native_experts.txt` → copy `tools\qwen4\expert-profile-qwen4-35b-a3b.bin` ไปวางเป็น `<pack>\expert-profile.bin` (engine ไม่ได้สร้างให้รันครั้งแรก — ไฟล์ขาด = exit 1 ทันที) / ห้ามลบ profile / ห้ามถอด `--spec`
 - เครื่องอื่น: แก้ path ใน config + build-q4lite.bat ตั้ง gpu ตาม nvidia-smi (เครื่องการ์ดเดียว = 0) แล้ว `server.py --engine strata --config ... --port 8080` — client ทุกตัวชี้แบบ OpenAI-compatible ได้เลย (server ไม่สนชื่อโมเดล)
 - ฝั่ง upstream รวม q4lite/qwen4 ทางการเช้าวันที่ 12-04 (สาย 0.2.26 ซึ่งยัง gate AVX2) — fork นี้จึงยึด 0.1.73 ที่พิสูจน์แล้วบน AVX1 ไว้ตามเดิม

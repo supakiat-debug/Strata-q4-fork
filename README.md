@@ -30,6 +30,7 @@
 > - **Why a fork exists:** newer Strata releases are built with an **AVX2 floor** and will not start on AVX1-only CPUs — e.g. Intel Xeon E5 v2 (Ivy Bridge), which lack AVX2/FMA/F16C. This fork restores an AVX1 build path so those older machines can still run local inference.
 > - **What the fork adds:** Qwen4-35B-A3B (Unsloth UD-Q4_K_M) support — nextn trunk drop, fused GDN/HC split views, qwen4 pre-tokenizer — plus build tooling and configs.
 > - **Status — not optimized yet:** the fork exists **only** to run Qwen4 on that hardware. It is functional and correct, but **not optimized**: AVX1 performance work (kernel tuning, prefill, expert cache) is the **next step**, not a delivered feature.
+> - **Measured (2026-12-06)** on an **ASUS ROG RTX 3060 12 GB** + dual Xeon E5-2697 v2 (AVX1), 96 GB, 128k context: Qwen4-35B-A3B UD-Q4_K_M decodes at **54–58 tok/s** and prefills at **~950 tok/s**; the UD-Q8_K_XL quant of the same model runs at **28–30 tok/s** decode / **~700–760 tok/s** prefill with equal quality. Full numbers: [docs/QWEN4-FORK.md](docs/QWEN4-FORK.md).
 
 **Free, open source, and yours to run.** Use Strata on your desktop or with your favorite coding tools. No account needed.
 
