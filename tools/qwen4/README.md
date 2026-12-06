@@ -10,4 +10,6 @@
 | examples/run-qwen4-3060.bat | one-click: Qwen4 on the main card, port 8080 (origin paths — edit) |
 | examples/run-qwen4-35b.bat | origin dual-GPU example (Qwen4 on the 2060, port 8081) |
 
+Both example bats probe their port first: a stray llama.cpp llama-server (its web page titles itself llama-ui) squatting the port is reported instead of silently losing the page.
+
 Full manual: docs/QWEN4-FORK.md (English + สรุปภาษาไทย).

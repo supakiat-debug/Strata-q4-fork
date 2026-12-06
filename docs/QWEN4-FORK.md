@@ -51,6 +51,7 @@ server.py answers **any** `model` name in chat requests — point OpenAI-compati
 ## Cautions
 - never delete `expert-profile.bin`; never drop `--spec`/MTP to save VRAM
 - 128k + a second engine on the same GPU → the lend-slot slowdown above
+- a llama.cpp llama-server from earlier tests can squat port 8081 - its page titles itself **llama-ui**, Strata's own page titles **Strata**; the example bats now probe the port and say which one answers before starting
 - packs: the split rows are appended **at the end** of dense.bin — the old index backup (`index.txt.pre-split.bak`) is the re-pack anchor
 
 ## Upstream
