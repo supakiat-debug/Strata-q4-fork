@@ -1,0 +1,48 @@
+{
+  "exe": "C:\\Llama\\Strata-q4\\build\\strata.exe",
+  "args": [
+    "--pack",
+    "C:\\Llama\\Strata-data\\packs\\qwen4-35b-a3b-ud-q4km",
+    "--native",
+    "C:\\Llama\\Strata-data\\models\\Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf",
+    "--ple-gguf",
+    "C:\\Llama\\Strata-data\\models\\Qwen4-35B-A3B-UD-Q4_K_M-00002-of-00002.gguf",
+    "--expert-profile",
+    "C:\\Llama\\Strata-data\\packs\\qwen4-35b-a3b-ud-q4km\\expert-profile.bin",
+    "--expert-cache",
+    "auto",
+    "--expert-profile-save",
+    "C:\\Llama\\Strata-data\\packs\\qwen4-35b-a3b-ud-q4km\\expert-profile.bin",
+    "--prefill",
+    "1024",
+    "--spec",
+    "4",
+    "--spec-min-p",
+    "0.5",
+    "--max-context",
+    "131072",
+    "--kv",
+    "int8",
+    "--conversation-cache-mib",
+    "1024",
+    "--conversation-cache-slots",
+    "2"
+  ],
+  "cwd": "C:\\Llama\\Strata-q4\\Strata-main",
+  "tokenizer": "C:\\Llama\\Strata-data\\packs\\qwen4-35b-a3b-ud-q4km\\tokenizer",
+  "model_name": "qwen4-35b-a3b-ud-q4km",
+  "log": "C:\\Llama\\Strata-q4\\strata-qwen4.log",
+  "host": "127.0.0.1",
+  "port": 8081,
+  "gpu": 1,
+  "sampling": {
+    "temperature": 1,
+    "top_p": 0.95,
+    "top_k": 20
+  },
+  "lib_dirs": [
+    "C:\\Program Files\\NVIDIA GPU Computing Toolkit\\CUDA\\v13.0\\bin",
+    "C:\\Program Files\\NVIDIA GPU Computing Toolkit\\CUDA\\v13.0\\bin\\x64"
+  ],
+  "gpus_asked": true
+}

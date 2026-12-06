@@ -1,0 +1,251 @@
+From 7d7d0a98330cec90268302146bce2a74ac629e24 Mon Sep 17 00:00:00 2001
+From: Supakiat <supakiat-debug@users.noreply.github.com>
+Date: Sun, 6 Dec 2026 12:03:16 +0700
+Subject: [PATCH] Qwen4-35B-A3B UD-Q4_K_M: nextn trunk drop, fused GDN/HC split
+ views, qwen4 pre-tokenizer
+
+- gguf_reader.hpp / family_layout.hpp: read nextn_predict_layers and drop the draft block from the trunk (the UD GGUF counts it in block_count; this engine has no qwen4exp MTP path, mirroring the hy_v4_flash guard)
+
+- native_dense.cpp (core + sycl): register blk.N.attn_qkv.weight / attn_gate.weight as views of the fused attn_qkv_gate device buffer; tools/qwen4/add_split_rows.py appends the split BF16 rows (hc_*_down/inject, ssm_beta/alpha) the pack was missing
+
+- strata_tokenizer.py: the qwen4 pre-tokenizer is the qwen35 rule (BPE byte-identical, sha256-verified on the pack)
+
+Built and chatted on a dual Xeon E5-2697 v2 (AVX1-only) with RTX 2060/3060 12 GB at 131072-token context.
+---
+ .../include/strata/artifact/gguf_reader.hpp   | 19 ++++++--
+ engine/include/strata/core/family_layout.hpp  |  6 +++
+ engine/src/core/native_dense.cpp              | 46 ++++++++++++++++++-
+ engine/sycl/src/core/native_dense.cpp         | 34 +++++++++++++-
+ terminal/tools/strata_tokenizer.py            |  4 ++
+ 5 files changed, 103 insertions(+), 6 deletions(-)
+
+diff --git a/engine/include/strata/artifact/gguf_reader.hpp b/engine/include/strata/artifact/gguf_reader.hpp
+index d1920b8..c716f5a 100644
+--- a/engine/include/strata/artifact/gguf_reader.hpp
++++ b/engine/include/strata/artifact/gguf_reader.hpp
+@@ -928,6 +928,19 @@ inline std::string read_geometry(const GgufFile& f, core::ModelGeometry& g) {
+         g.n_vocab = (int64_t) v->count;
+     }
+ 
++    // Unsloth's UD GGUFs carry the nextn block inside the model: block_count counts it, and the per-layer
++    // arrays cover it too.  The engine has no qwen4exp MTP path yet, so the trunk is block_count minus
++    // nextn_predict_layers and the draft block's entries stay unread (mirrors the hy_v4_flash guard).
++    int64_t nextn = 0;
++    if (const MetaValue* v = f.get(p + "nextn_predict_layers"))
++    {
++        if (!v->is_num()) return p + "nextn_predict_layers is not a number";
++        nextn = (int64_t) v->u;
++        if (nextn < 0 || nextn >= g.n_layers) return p + "nextn_predict_layers is not smaller than block_count";
++    }
++    const int64_t blocks = g.n_layers;   // every block, the draft one included
++    g.n_layers = blocks - nextn;         // the trunk the kernels run
++
+     if (g.n_head % g.n_head_kv != 0)
+         return p + "attention.head_count = " + std::to_string(g.n_head) + " is not a multiple of head_count_kv = " +
+                std::to_string(g.n_head_kv);
+@@ -945,9 +958,9 @@ inline std::string read_geometry(const GgufFile& f, core::ModelGeometry& g) {
+     // The layer split, twice over: the interval, and a ratio per layer that is non-zero (the indexer's pooling
+     // block) exactly on the full-attention layers.
+     if (const MetaValue* v = f.get(p + "attention.compress_ratios")) {
+-        if (v->type != MetaType::ARRAY || v->count != (uint64_t) g.n_layers || v->items.size() != v->count)
+-            return p + "attention.compress_ratios must list one entry for each of the " + std::to_string(g.n_layers) +
+-                   " layers";
++        if (v->type != MetaType::ARRAY || v->count != (uint64_t) blocks || v->items.size() != v->count)
++            return p + "attention.compress_ratios must list one entry for each of the " + std::to_string(blocks) +
++                   " blocks (the draft block included)";
+         // A list of zeros only is a converter's placeholder, not a layer split (#2396: orcarouter's
+         // Qwen3.8-Flash-Next-Uncensored GGUFs carry 48 zeros; 0.1.43 never read the key): it is treated as absent
+         // and the compiled pooling block is used.  A list with any non-zero entry is checked in full below.
+diff --git a/engine/include/strata/core/family_layout.hpp b/engine/include/strata/core/family_layout.hpp
+index 64ba91e..d141e77 100644
+--- a/engine/include/strata/core/family_layout.hpp
++++ b/engine/include/strata/core/family_layout.hpp
+@@ -77,6 +77,12 @@ inline bool geometry_from_gguf(const strata::GgufFile& meta, ModelGeometry& g, i
+         num("hyper_connection.low_rank", g.hc_lr);
+         num("attention.indexer.head_count", g.idx_q_heads);
+         num("attention.indexer.key_length", g.idx_key_dim);
++        // Unsloth's UD GGUFs ship the nextn draft block inside the file (block_count counts it).  This engine
++        // has no qwen4exp MTP path, so the draft block drops out of the layer count without being recorded in
++        // n_mtp_layers: its tensors are then never requested and the trunk check below sees the real layers.
++        int64_t q4_nextn = 0;
++        num("nextn_predict_layers", q4_nextn);
++        if (q4_nextn > 0 && q4_nextn < block_count) block_count -= q4_nextn;
+     }
+     g.n_layers = block_count - g.n_mtp_layers;
+     g.ssm_conv_channels = 2 * g.ssm_state_size * g.ssm_k_heads + g.ssm_value_dim;
+diff --git a/engine/src/core/native_dense.cpp b/engine/src/core/native_dense.cpp
+index 2479c21..b6a6ceb 100644
+--- a/engine/src/core/native_dense.cpp
++++ b/engine/src/core/native_dense.cpp
+@@ -3,6 +3,7 @@
+ #include "strata/core/run_manifest.hpp"
+ #include <cstdlib>
+ #include "strata/core/weights.hpp"
++#include "strata/core/geometry.hpp"
+ #include "strata/artifact/gguf_reader.hpp"
+ #include "strata/kernels/fused_gr.hpp"
+ #include "strata/kernels/gfx_arch.hpp"
+@@ -179,6 +180,9 @@ std::vector<uint8_t> q8_0_of_bf16(const uint16_t* x, uint64_t n) {
+ }
+ bool eligible(const strata::TensorInfo& tensor, bool include_ple_key) {
+     const auto& name = tensor.name;
++    // local (this tree): Qwen4-35B-A3B fuses the hyper-connection down+inject into one matrix and keeps
++    // them quantized in the GGUF (Q8_0, layer 0 Q5_K), so they must ride in the native file like experts.
++    // The output_hc_* mixer is NOT here: the pack already carries it as a BF16 dense row.
+     if (name.rfind("blk.", 0) != 0) return false;
+     // Match the native PLE kernel: Q2_0, IQ3_XXS, IQ4_XS and Q8_0 (UD-Q4_K_XL). Other keys retain the packed BF16
+     // fallback.
+@@ -194,7 +198,14 @@ bool eligible(const strata::TensorInfo& tensor, bool include_ple_key) {
+         ".hc_attn_fn.weight", ".hc_ffn_fn.weight",
+         ".indexer.attn_q_b.weight", ".indexer.attn_k.weight", ".indexer.proj.weight",
+         ".indexer_compressor_gate.weight", ".indexer_compressor_value.weight",
+-        ".engram_kv.weight", ".nextn.eh_proj.weight"};
++        ".engram_kv.weight", ".nextn.eh_proj.weight",
++        // local (this tree): the fused hyper-connection down+inject rows of the Qwen4-35B-A3B shape
++        // (the *_up rows are NOT here: the pack already carries them as BF16 dense rows)
++        ".hc_attn_down_inject.weight", ".hc_ffn_down_inject.weight",
++        // local (this tree): the fused GDN qkv+gate and the fused beta/alpha of the same shape
++        ".attn_qkv_gate.weight", ".ssm_beta_alpha.weight",
++        // local (this tree): the draft block's head mixer (the block is never run; the row still rides the file)
++        ".nextn.hc_head_down.weight", ".nextn.hc_head_up.weight"};
+     for (const char* suffix : suffixes) if (name.ends_with(suffix)) return true;
+     return false;
+ }
+@@ -216,6 +227,7 @@ struct Pending {
+     DevicePtr data;
+     DevicePtr packed;   // STRATA_Q8_PACKED=1 copy, or null
+     bool inplace_packed = false;
++    std::string name;   // the GGUF tensor's name (the fused GDN split registers views of it)
+ };
+ }
+ 
+@@ -527,7 +539,8 @@ bool NativeDense::load(const std::vector<std::string>& shards, WeightTable& tabl
+                     strata::core::manifest::instance().tensors("dense", strata::gguf_type_name((uint32_t) tensor.type), 1, bytes);
+                     if (packed) strata::core::manifest::instance().tensors("dense_packed_copy", "Q8_0", 1, bytes);
+                 }
+-                pending.push_back(Pending{&ref, (int) tensor.type, bytes, std::move(data), std::move(packed), do_inplace});
++                pending.push_back(Pending{&ref, (int) tensor.type, bytes, std::move(data), std::move(packed), do_inplace,
++                                     tensor.name});
+             }
+             if (strata::core::manifest::enabled()) {
+                 const char* v = std::getenv("STRATA_HC_Q8");
+@@ -641,6 +654,35 @@ bool NativeDense::load(const std::vector<std::string>& shards, WeightTable& tabl
+             item.ref->native_type = item.type;
+             item.ref->native_bytes = item.bytes;
+             item.ref->native_q8_1 = scratch.get();
++            // The Qwen4-Exp GGUF carries the GDN projections fused: attn_qkv_gate holds attn_qkv's rows
++            // followed by attn_gate's. Register the canonical names as Q8_0 views of this same device
++            // copy - no extra VRAM, and the split sizes come from the compiled geometry. A view that
++            // starts at offset zero shares the fused pointer and keeps the packed fast path (whose
++            // row-count check sees fewer rows than the fused matrix registered); a view at a non-zero
++            // offset misses the packed registry by design and reads through the plain GGUF-block path.
++            if (item.name.ends_with(".attn_qkv_gate.weight") && item.type == 8 && item.ref->ne0 % 32 == 0) {
++                const int64_t qn = kCompiledGeometry.ssm_conv_channels;
++                const int64_t gn = kCompiledGeometry.ssm_value_dim;
++                if (item.ref->ne1 != qn + gn) {
++                    err = "native dense: fused " + item.name + " is not attn_qkv|attn_gate";
++                    return false;
++                }
++                const uint64_t row_bytes = (uint64_t) item.ref->ne0 / 32 * 34;   // Q8_0 blocks in one row
++                const std::string stem =
++                    item.name.substr(0, item.name.size() - std::strlen(".attn_qkv_gate.weight"));
++                const std::pair<const char*, std::pair<int64_t, uint64_t>> parts[] = {
++                    {".attn_qkv.weight", {qn, 0}},
++                    {".attn_gate.weight", {gn, row_bytes * (uint64_t) qn}}};
++                for (const auto& part : parts) {
++                    if (table.table_.count(stem + part.first)) continue;
++                    WeightRef r = *item.ref;
++                    r.ne1 = part.second.first;
++                    r.elements = item.ref->ne0 * part.second.first;
++                    r.native_bytes = row_bytes * (uint64_t) part.second.first;
++                    r.native_data = (const uint8_t*) item.data.get() + part.second.second;
++                    table.table_.insert({stem + part.first, r});
++                }
++            }
+             if (item.inplace_packed) {
+                 strata::kernels::native_q8_0_packed_register(item.data.get(), item.data.get(), (int) item.ref->ne0,
+                                                              (int) item.ref->ne1);
+diff --git a/engine/sycl/src/core/native_dense.cpp b/engine/sycl/src/core/native_dense.cpp
+index 5f00b46..e303855 100644
+--- a/engine/sycl/src/core/native_dense.cpp
++++ b/engine/sycl/src/core/native_dense.cpp
+@@ -5,6 +5,7 @@
+ #include "strata/core/native_dense.hpp"
+ #include <cstdlib>
+ #include "strata/core/weights.hpp"
++#include "strata/core/geometry.hpp"
+ #include "strata/artifact/gguf_reader.hpp"
+ #include "strata/kernels/native_mmvq.hpp"
+ #include "strata/platform/memory.hpp"
+@@ -150,6 +151,7 @@ struct Pending {
+     uint64_t bytes;
+     DevicePtr data;
+     DevicePtr packed;   // STRATA_Q8_PACKED=1 copy, or null
++    std::string name;   // the GGUF tensor's name (the fused GDN split registers views of it)
+ };
+ // The block with the most unused room is copied into an allocation of exactly its used size (and freed): the VRAM the
+ // last, part-filled block would waste is the expert cache's (192 slots became 53 on an 8 GB card without this).
+@@ -388,7 +390,8 @@ bool NativeDense::load(const std::vector<std::string> &shards,
+                         return false;
+                     }
+                 }
+-                pending.push_back(Pending{&ref, (int) tensor.type, bytes, std::move(data), std::move(packed)});
++                pending.push_back(Pending{&ref, (int) tensor.type, bytes, std::move(data), std::move(packed),
++                                     tensor.name});
+             }
+             if (hc_q8_requested())
+                 for (const auto& tensor : gguf.tensors()) {
+@@ -462,6 +465,35 @@ bool NativeDense::load(const std::vector<std::string> &shards,
+             item.ref->native_data = item.data.get();
+             item.ref->native_type = item.type;
+             item.ref->native_q8_1 = scratch.get();
++            // The Qwen4-Exp GGUF carries the GDN projections fused: attn_qkv_gate holds attn_qkv's rows
++            // followed by attn_gate's. Register the canonical names as Q8_0 views of this same device
++            // copy - no extra VRAM, and the split sizes come from the compiled geometry. A view that
++            // starts at offset zero shares the fused pointer and keeps the packed fast path (whose
++            // row-count check sees fewer rows than the fused matrix registered); a view at a non-zero
++            // offset misses the packed registry by design and reads through the plain GGUF-block path.
++            if (item.name.ends_with(".attn_qkv_gate.weight") && item.type == 8 && item.ref->ne0 % 32 == 0) {
++                const int64_t qn = strata::core::kCompiledGeometry.ssm_conv_channels;
++                const int64_t gn = strata::core::kCompiledGeometry.ssm_value_dim;
++                if (item.ref->ne1 != qn + gn) {
++                    err = "native dense: fused " + item.name + " is not attn_qkv|attn_gate";
++                    return false;
++                }
++                const uint64_t row_bytes = (uint64_t) item.ref->ne0 / 32 * 34;   // Q8_0 blocks in one row
++                const std::string stem =
++                    item.name.substr(0, item.name.size() - std::strlen(".attn_qkv_gate.weight"));
++                const std::pair<const char*, std::pair<int64_t, uint64_t>> parts[] = {
++                    {".attn_qkv.weight", {qn, 0}},
++                    {".attn_gate.weight", {gn, row_bytes * (uint64_t) qn}}};
++                for (const auto& part : parts) {
++                    if (table.table_.count(stem + part.first)) continue;
++                    WeightRef r = *item.ref;
++                    r.ne1 = part.second.first;
++                    r.elements = item.ref->ne0 * part.second.first;
++                    r.native_bytes = row_bytes * (uint64_t) part.second.first;
++                    r.native_data = (const uint8_t*) item.data.get() + part.second.second;
++                    table.table_.insert({stem + part.first, r});
++                }
++            }
+             if (item.packed) {
+                 strata::kernels::native_q8_0_packed_register(item.data.get(), item.packed.get(), (int) item.ref->ne0,
+                                                              (int) item.ref->ne1);
+diff --git a/terminal/tools/strata_tokenizer.py b/terminal/tools/strata_tokenizer.py
+index 2feb7e5..7b226d7 100644
+--- a/terminal/tools/strata_tokenizer.py
++++ b/terminal/tools/strata_tokenizer.py
+@@ -156,6 +156,10 @@ def pre_tokenizer_kind(pre) -> str | None:
+     p = "qwen35" if pre is None or pre == "" else str(pre)
+     if p == "qwen35":
+         return "qwen35"
++    if p == "qwen4":
++        # Qwen4-35B-A3B (Dec 2026): byte-identical BPE to Flash-Next (248,320 tokens, 247,587 merges,
++        # sha256-verified against the qwen35 pack); "qwen4" is a new label for the same splitting rule.
++        return "qwen35"
+     if p == "qwen2":
+         return "qwen2"
+     if p == "ling32":
+-- 
+2.55.0.windows.3
+
