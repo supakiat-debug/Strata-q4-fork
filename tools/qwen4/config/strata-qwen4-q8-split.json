@@ -1,0 +1,57 @@
+{
+  "exe": "C:\\Llama\\Strata-q4\\build\\strata.exe",
+  "args": [
+    "--pack",
+    "C:\\Llama\\Strata-data\\packs\\qwen4-35b-a3b-ud-q8_k_xl",
+    "--native",
+    "C:\\Llama\\Strata-data\\models\\Qwen4-35B-A3B-UD-Q8_K_XL-00001-of-00002.gguf",
+    "--ple-gguf",
+    "C:\\Llama\\Strata-data\\models\\Qwen4-35B-A3B-UD-Q8_K_XL-00002-of-00002.gguf",
+    "--expert-profile",
+    "C:\\Llama\\Strata-data\\packs\\qwen4-35b-a3b-ud-q8_k_xl\\expert-profile.bin",
+    "--expert-cache",
+    "auto",
+    "--expert-profile-save",
+    "C:\\Llama\\Strata-data\\packs\\qwen4-35b-a3b-ud-q8_k_xl\\expert-profile.bin",
+    "--prefill",
+    "1024",
+    "--spec",
+    "4",
+    "--spec-min-p",
+    "0.5",
+    "--max-context",
+    "131072",
+    "--kv",
+    "int8",
+    "--vision"
+  ],
+  "cwd": "C:\\Llama\\Strata-q4\\Strata-main",
+  "tokenizer": "C:\\Llama\\Strata-data\\packs\\qwen4-35b-a3b-ud-q8_k_xl\\tokenizer",
+  "model_name": "qwen4-35b-a3b-ud-q8_k_xl",
+  "log": "C:\\Llama\\Strata-q4\\strata-qwen4-q8-split.log",
+  "host": "127.0.0.1",
+  "port": 8083,
+  "gpu": [
+    1,
+    0
+  ],
+  "layer_split": "auto",
+  "sampling": {
+    "temperature": 1,
+    "top_p": 0.95,
+    "top_k": 20
+  },
+  "lib_dirs": [
+    "C:\\Program Files\\NVIDIA GPU Computing Toolkit\\CUDA\\v13.0\\bin",
+    "C:\\Program Files\\NVIDIA GPU Computing Toolkit\\CUDA\\v13.0\\bin\\x64"
+  ],
+  "gpus_asked": true,
+  "vision": {
+    "exe": "C:\\Llama\\Strata-q4\\build\\strata-vision.exe",
+    "mmproj": "C:\\Llama\\Strata-data\\models\\mmproj-Qwen4-35B-A3B-F16.gguf",
+    "model": "C:\\Llama\\Strata-data\\models\\Qwen4-35B-A3B-UD-Q8_K_XL-00001-of-00002.gguf",
+    "gpu": false,
+    "threads": 24,
+    "max_tokens": 1024
+  }
+}

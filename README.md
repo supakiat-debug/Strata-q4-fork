@@ -31,6 +31,7 @@
 > - **What the fork adds:** Qwen4-35B-A3B (Unsloth UD-Q4_K_M) support — nextn trunk drop, fused GDN/HC split views, qwen4 pre-tokenizer — plus build tooling and configs.
 > - **Status — not optimized yet:** the fork exists **only** to run Qwen4 on that hardware. It is functional and correct, but **not optimized**: AVX1 performance work (kernel tuning, prefill, expert cache) is the **next step**, not a delivered feature.
 > - **Measured (2026-12-06)** on an **ASUS ROG RTX 3060 12 GB** + dual Xeon E5-2697 v2 (AVX1), 96 GB, 128k context: Qwen4-35B-A3B UD-Q4_K_M decodes at **54–58 tok/s** and prefills at **~950 tok/s**; the UD-Q8_K_XL quant of the same model runs at **28–30 tok/s** decode / **~700–760 tok/s** prefill with equal quality. Full numbers: [docs/QWEN4-FORK.md](docs/QWEN4-FORK.md).
+> - **Measured (2026-12-08)** — UD-Q8_K_XL on the **RTX 2060 12 GB** alone: **25–27 tok/s** decode (clean run only; the two Q8 servers cannot coexist in 96 GB of RAM). And a **3060+2060 layer split** of the same Q8 quant: **35.7–48.5 tok/s** decode (up to **+59%** over single-card Q8, rising with context depth), **~913 tok/s** prefill @43K, stable to ~80K context. Configs + one-click launchers in `tools/qwen4/`. Full numbers: [docs/QWEN4-FORK.md](docs/QWEN4-FORK.md).
 
 **Free, open source, and yours to run.** Use Strata on your desktop or with your favorite coding tools. No account needed.
 
